@@ -17,12 +17,14 @@ checkout for contributions; payouts remain manually arranged and recorded.
 Requirements: Node.js 22+ and npm.
 
 ```powershell
+cd frontend
 npm install
+Copy-Item .env.example .env
 npm run dev
 ```
 
-Create an untracked local `.env` containing `VITE_API_URL=http://localhost:4000/api`.
-Set it to the backend API base URL, including `/api`. Configure the backend's
+Set `VITE_API_URL` in `.env` to the backend API base URL, including `/api`.
+The default is `http://localhost:4000/api`. Configure the backend's
 `CORS_ORIGINS` to include the Vite origin (`http://localhost:5173`).
 Start the backend and its MongoDB replica set separately.
 

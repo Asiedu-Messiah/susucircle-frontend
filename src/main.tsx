@@ -1,27 +1,33 @@
-import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
+import { StrictMode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import {
   Activity, ArrowDownLeft, ArrowLeft, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays,
   ChartNoAxesCombined, Check, ChevronDown, CircleDollarSign, CircleHelp, Coins, Copy, CreditCard,
-  HandCoins, Home, ImagePlus, LogOut, Menu, PiggyBank, Plus, Search, Settings, ShieldCheck,
+  Eye, EyeOff, HandCoins, Home, ImagePlus, LogOut, Menu, PiggyBank, Plus, Search, Settings, ShieldCheck,
   Trash2, TrendingDown, TrendingUp, Trophy, Users, X,
 } from "lucide-react";
 import {
   ApiError, api, type Circle, type CircleInput, type Contribution, type ContributionStatus,
-  type Frequency, type InboxNotification, type Member, type Payout, type User,
+  type Frequency, type InboxNotification, type Member, type Payout, type PlatformCircle,
+  type PlatformOverview, type PlatformUser, type PlatformUserReport, type User,
 } from "./api";
 import "./styles.css";
 
 type Route = {
   page: "welcome" | "login" | "register" | "forgot" | "dashboard" | "circles" | "createCircle"
     | "joinCircle" | "circle" | "addMembers" | "transactions" | "notifications" | "settings"
-    | "help" | "paymentMethods" | "profile" | "success" | "error" | "resetPassword" | "paymentReturn";
+    | "platformAdmin" | "help" | "privacyPolicy" | "terms" | "paymentMethods" | "profile" | "success" | "error"
+    | "resetPassword" | "paymentReturn";
   id?: string;
   token?: string;
   reference?: string;
 };
 type Notice = { kind: "success" | "error"; message: string };
 type CircleTab = "overview" | "contributions" | "payouts" | "members";
+type PlatformSection = "overview" | "users" | "userReport" | "circles" | "payments" | "audit";
+type PlatformAdminAction =
+  | { kind: "user"; user: PlatformUser; status: "active" | "suspended" }
+  | { kind: "circle"; circle: PlatformCircle; status: "active" | "archived" };
 
 function routeFromHash(): Route {
   const hash = window.location.hash.replace(/^#\/?/, "");
@@ -39,8 +45,11 @@ function routeFromHash(): Route {
   if (parts[0] === "circles") return { page: "circles" };
   if (parts[0] === "transactions") return { page: "transactions" };
   if (parts[0] === "notifications") return { page: "notifications" };
+  if (parts[0] === "platform-admin") return { page: "platformAdmin" };
   if (parts[0] === "settings") return { page: "settings" };
   if (parts[0] === "help") return { page: "help" };
+  if (parts[0] === "privacy-policy") return { page: "privacyPolicy" };
+  if (parts[0] === "terms-and-conditions") return { page: "terms" };
   if (parts[0] === "payment-methods") return { page: "paymentMethods" };
   if (parts[0] === "success") return { page: "success", id: parts[1] };
   if (parts[0] === "error") return { page: "error" };
@@ -60,11 +69,22 @@ function money(pesewas: number) {
   return new Intl.NumberFormat("en-GH", { style: "currency", currency: "GHS" }).format(pesewas / 100);
 }
 
+function frequencyLabel(frequency: Frequency) {
+  if (frequency === "biweekly") return "Every 2 weeks";
+  return frequency === "weekly" ? "Every week" : "Every month";
+}
+
 function prettyDate(date: string) {
   const parsed = new Date(date);
   return Number.isNaN(parsed.getTime()) ? date : new Intl.DateTimeFormat("en-GH", {
     day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Accra",
   }).format(parsed);
+}
+
+function reportDateInput(daysAgo = 0) {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() - daysAgo);
+  return date.toISOString().slice(0, 10);
 }
 
 function initials(name: string) {
@@ -133,9 +153,10 @@ function App() {
   useEffect(() => {
     if (booting) return;
     if (user && ["welcome", "login", "register", "forgot"].includes(route.page)) go("dashboard");
+    if (user && route.page === "platformAdmin" && !user.isPlatformAdmin) go("dashboard");
     if (
       !user &&
-      !["welcome", "login", "register", "forgot", "resetPassword"].includes(route.page)
+      !["welcome", "login", "register", "forgot", "resetPassword", "help", "privacyPolicy", "terms"].includes(route.page)
     ) go("login");
   }, [booting, route.page, user]);
 
@@ -173,6 +194,9 @@ function App() {
     if (route.page === "welcome") return <WelcomePage />;
     if (route.page === "forgot") return <ForgotPasswordPage />;
     if (route.page === "resetPassword") return <ResetPasswordPage token={route.token ?? ""} />;
+    if (route.page === "help") return <HelpPage isSignedIn={false} />;
+    if (route.page === "privacyPolicy") return <LegalPage type="privacy" />;
+    if (route.page === "terms") return <LegalPage type="terms" />;
     return <><AuthPage initialMode={route.page === "register" ? "register" : "login"} onSignedIn={signIn} notify={notify} />{notice && <Toast notice={notice} />}</>;
   }
 
@@ -190,8 +214,11 @@ function App() {
         {route.page === "addMembers" && route.id && <AddMembersPage key={route.id} circleId={route.id} />}
         {route.page === "transactions" && <TransactionsPage />}
         {route.page === "notifications" && <NotificationsPage />}
+        {route.page === "platformAdmin" && user.isPlatformAdmin && <PlatformAdminPage notify={notify} />}
         {route.page === "settings" && <SettingsPage />}
-        {route.page === "help" && <HelpPage />}
+        {route.page === "help" && <HelpPage isSignedIn />}
+        {route.page === "privacyPolicy" && <LegalPage type="privacy" />}
+        {route.page === "terms" && <LegalPage type="terms" />}
         {route.page === "paymentMethods" && <PaymentMethodsPage />}
         {route.page === "profile" && <ProfilePage user={user} onUpdated={setUser} onSignOut={() => void signOut()} notify={notify} />}
         {route.page === "resetPassword" && <ResetPasswordPage token={route.token ?? ""} />}
@@ -258,6 +285,9 @@ function Sidebar({ user, route, onSignOut }: { user: User; route: Route; onSignO
         <a className={`nav-link${route.page === "notifications" ? " active" : ""}`} href="#/notifications" onClick={closeMenu}>
           <Bell size={18} /> Notifications
         </a>
+        {user.isPlatformAdmin && <a className={`nav-link${route.page === "platformAdmin" ? " active" : ""}`} href="#/platform-admin" onClick={closeMenu}>
+          <ShieldCheck size={18} /> Platform Admin
+        </a>}
         <a className={`nav-link${route.page === "settings" ? " active" : ""}`} href="#/settings" onClick={closeMenu}>
           <Settings size={18} /> Settings
         </a>
@@ -298,8 +328,11 @@ function Topbar({ user }: { user: User }) {
     addMembers: "Add members",
     transactions: "Transactions",
     notifications: "Notifications",
+    platformAdmin: "Platform Admin",
     settings: "Settings",
     help: "Help & Support",
+    privacyPolicy: "Privacy Policy",
+    terms: "Terms & Conditions",
     paymentMethods: "Payment methods",
     profile: "Account settings",
     success: "Success",
@@ -427,6 +460,10 @@ interface UpcomingItem {
 type SavingsRange = "1M" | "3M" | "6M" | "1Y";
 
 function currentRound(circle: Circle) {
+  const allPayoutsRecorded = circle.memberCount > 0 && circle.payoutCount >= circle.memberCount;
+  if ((circle.status === "completed" || circle.status === "archived") && allPayoutsRecorded) {
+    return circle.memberCount;
+  }
   return circle.currentRound ?? circle.payoutCount + 1;
 }
 
@@ -665,6 +702,8 @@ function DashboardPage({ user, notify }: {
           tint="gold" />
       </div>
 
+      <DashboardNotificationSummary />
+
       <div className="dashboard-panels">
         <section className="dashboard-panel dashboard-circles-panel" id="circles-panel">
           <div className="dashboard-panel-heading">
@@ -729,7 +768,7 @@ function MyCirclesPage() {
               <span className="my-circle-photo"><img src="/images/circle-gathering.jpg" alt="" />
                 <span className={`status-pill status-${circle.status}`}>{circle.status}</span></span>
               <span className="my-circle-copy"><strong>{circle.name}</strong>
-                <small>{circle.memberCount} {circle.memberCount === 1 ? "member" : "members"} · {money(circle.amount)} / {circle.frequency === "biweekly" ? "2 weeks" : circle.frequency}</small>
+                <small>{circle.memberCount} {circle.memberCount === 1 ? "member" : "members"} · {money(circle.amount)} · {frequencyLabel(circle.frequency)}</small>
                 <span className="my-circle-progress">Round {currentRound(circle)} of {circle.memberCount} <i><b style={{
                   width: `${circle.memberCount ? Math.min(100, (circle.payoutCount / circle.memberCount) * 100) : 0}%`,
                 }} /></i></span>
@@ -826,8 +865,9 @@ function AddMembersPage({ circleId }: { circleId: string }) {
       <article className="panel add-members-panel">
         <div className="panel-heading"><div><h2>Invite people to this circle</h2>
           <p>Members join with the invite code. They create their own account and join the circle.</p></div></div>
-        {circle.role === "admin" ? <InviteCode code={circle.inviteCode ?? ""} />
-          : <p className="form-hint">Only the circle admin can share an invite code. Ask them to invite new members.</p>}
+        {circle.status !== "active" ? <p className="form-hint">This circle is no longer accepting new members.</p>
+          : circle.role === "admin" ? <InviteCode code={circle.inviteCode ?? ""} />
+            : <p className="form-hint">Only the circle admin can share an invite code. Ask them to invite new members.</p>}
       </article>
       <article className="panel add-members-panel">
         <div className="panel-heading"><div><h2>Current members</h2><p>{members.length} {members.length === 1 ? "person" : "people"} in this circle.</p></div></div>
@@ -975,6 +1015,642 @@ function NotificationsPage() {
   </section>;
 }
 
+function PlatformAdminPage({ notify }: { notify: (message: string, kind?: Notice["kind"]) => void }) {
+  const [section, setSection] = useState<PlatformSection>("overview");
+  const [overview, setOverview] = useState<PlatformOverview | null>(null);
+  const [users, setUsers] = useState<PlatformUser[]>([]);
+  const [circles, setCircles] = useState<PlatformCircle[]>([]);
+  const [payments, setPayments] = useState<Awaited<ReturnType<typeof api.listPlatformPayments>>["payments"]>([]);
+  const [auditRecords, setAuditRecords] = useState<Awaited<ReturnType<typeof api.listPlatformAudit>>["records"]>([]);
+  const [userTotal, setUserTotal] = useState(0);
+  const [circleTotal, setCircleTotal] = useState(0);
+  const [paymentTotal, setPaymentTotal] = useState(0);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [userPage, setUserPage] = useState(1);
+  const [circlePage, setCirclePage] = useState(1);
+  const [paymentPage, setPaymentPage] = useState(1);
+  const [auditPage, setAuditPage] = useState(1);
+  const [userReportPage, setUserReportPage] = useState(1);
+  const [userSearch, setUserSearch] = useState("");
+  const [circleSearch, setCircleSearch] = useState("");
+  const [paymentSearch, setPaymentSearch] = useState("");
+  const [reportSearch, setReportSearch] = useState("");
+  const [userQuery, setUserQuery] = useState("");
+  const [circleQuery, setCircleQuery] = useState("");
+  const [paymentQuery, setPaymentQuery] = useState("");
+  const [reportQuery, setReportQuery] = useState("");
+  const [reportFromInput, setReportFromInput] = useState(() => reportDateInput(29));
+  const [reportToInput, setReportToInput] = useState(() => reportDateInput());
+  const [reportFrom, setReportFrom] = useState(() => reportDateInput(29));
+  const [reportTo, setReportTo] = useState(() => reportDateInput());
+  const [reportStatusInput, setReportStatusInput] = useState<"" | "active" | "suspended">("");
+  const [reportStatus, setReportStatus] = useState<"" | "active" | "suspended">("");
+  const [userStatus, setUserStatus] = useState<"" | "active" | "suspended">("");
+  const [circleStatus, setCircleStatus] = useState<"" | "active" | "completed" | "archived">("");
+  const [paymentStatus, setPaymentStatus] = useState<"" | "initializing" | "pending" | "succeeded" | "failed">("");
+  const [overviewError, setOverviewError] = useState("");
+  const [usersError, setUsersError] = useState("");
+  const [circlesError, setCirclesError] = useState("");
+  const [paymentsError, setPaymentsError] = useState("");
+  const [auditError, setAuditError] = useState("");
+  const [userReport, setUserReport] = useState<PlatformUserReport | null>(null);
+  const [userReportError, setUserReportError] = useState("");
+  const [userReportLoading, setUserReportLoading] = useState(false);
+  const [userReportExporting, setUserReportExporting] = useState(false);
+  const [overviewLoading, setOverviewLoading] = useState(true);
+  const [usersLoading, setUsersLoading] = useState(true);
+  const [circlesLoading, setCirclesLoading] = useState(true);
+  const [paymentsLoading, setPaymentsLoading] = useState(false);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [savingId, setSavingId] = useState("");
+  const [selectedUserId, setSelectedUserId] = useState("");
+  const [selectedUser, setSelectedUser] = useState<Awaited<ReturnType<typeof api.getPlatformUser>> | null>(null);
+  const [userDetailLoading, setUserDetailLoading] = useState(false);
+  const [userDetailError, setUserDetailError] = useState("");
+  const [selectedCircleId, setSelectedCircleId] = useState("");
+  const [selectedCircle, setSelectedCircle] = useState<Awaited<ReturnType<typeof api.getPlatformCircle>> | null>(null);
+  const [circleDetailLoading, setCircleDetailLoading] = useState(false);
+  const [circleDetailError, setCircleDetailError] = useState("");
+  const [pendingAction, setPendingAction] = useState<PlatformAdminAction | null>(null);
+  const [actionReason, setActionReason] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [reloadId, setReloadId] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setOverviewLoading(true);
+    setOverviewError("");
+    api.getPlatformOverview().then((result) => {
+      if (active) setOverview(result);
+    }).catch((cause: unknown) => {
+      if (active) setOverviewError(errorText(cause));
+    }).finally(() => {
+      if (active) setOverviewLoading(false);
+    });
+    return () => { active = false; };
+  }, [reloadId]);
+
+  useEffect(() => {
+    if (section !== "users") return;
+    let active = true;
+    setUsersLoading(true);
+    setUsersError("");
+    api.listPlatformUsers(userQuery, userPage, userStatus || undefined).then((result) => {
+      if (!active) return;
+      setUsers(result.users);
+      setUserTotal(result.total);
+    }).catch((cause: unknown) => {
+      if (active) setUsersError(errorText(cause));
+    }).finally(() => {
+      if (active) setUsersLoading(false);
+    });
+    return () => { active = false; };
+  }, [section, userQuery, userPage, userStatus, reloadId]);
+
+  useEffect(() => {
+    if (section !== "circles") return;
+    let active = true;
+    setCirclesLoading(true);
+    setCirclesError("");
+    api.listPlatformCircles(circleQuery, circlePage, circleStatus || undefined).then((result) => {
+      if (!active) return;
+      setCircles(result.circles);
+      setCircleTotal(result.total);
+    }).catch((cause: unknown) => {
+      if (active) setCirclesError(errorText(cause));
+    }).finally(() => {
+      if (active) setCirclesLoading(false);
+    });
+    return () => { active = false; };
+  }, [section, circleQuery, circlePage, circleStatus, reloadId]);
+
+  useEffect(() => {
+    if (section !== "userReport") return;
+    let active = true;
+    setUserReportLoading(true);
+    setUserReportError("");
+    api.getPlatformUserReport({
+      q: reportQuery,
+      status: reportStatus || undefined,
+      from: reportFrom || undefined,
+      to: reportTo || undefined,
+      page: userReportPage,
+    }).then((result) => {
+      if (active) setUserReport(result);
+    }).catch((cause: unknown) => {
+      if (active) setUserReportError(errorText(cause));
+    }).finally(() => {
+      if (active) setUserReportLoading(false);
+    });
+    return () => { active = false; };
+  }, [section, reportQuery, reportStatus, reportFrom, reportTo, userReportPage, reloadId]);
+
+  useEffect(() => {
+    if (section !== "payments") return;
+    let active = true;
+    setPaymentsLoading(true);
+    setPaymentsError("");
+    api.listPlatformPayments(paymentQuery, paymentPage, paymentStatus || undefined).then((result) => {
+      if (!active) return;
+      setPayments(result.payments);
+      setPaymentTotal(result.total);
+    }).catch((cause: unknown) => {
+      if (active) setPaymentsError(errorText(cause));
+    }).finally(() => {
+      if (active) setPaymentsLoading(false);
+    });
+    return () => { active = false; };
+  }, [section, paymentQuery, paymentPage, paymentStatus, reloadId]);
+
+  useEffect(() => {
+    if (section !== "audit") return;
+    let active = true;
+    setAuditLoading(true);
+    setAuditError("");
+    api.listPlatformAudit(auditPage).then((result) => {
+      if (!active) return;
+      setAuditRecords(result.records);
+      setAuditTotal(result.total);
+    }).catch((cause: unknown) => {
+      if (active) setAuditError(errorText(cause));
+    }).finally(() => {
+      if (active) setAuditLoading(false);
+    });
+    return () => { active = false; };
+  }, [section, auditPage, reloadId]);
+
+  useEffect(() => {
+    if (!selectedUserId) return;
+    let active = true;
+    setUserDetailLoading(true);
+    setUserDetailError("");
+    api.getPlatformUser(selectedUserId).then((result) => {
+      if (active) setSelectedUser(result);
+    }).catch((cause: unknown) => {
+      if (active) setUserDetailError(errorText(cause));
+    }).finally(() => {
+      if (active) setUserDetailLoading(false);
+    });
+    return () => { active = false; };
+  }, [selectedUserId, reloadId]);
+
+  useEffect(() => {
+    if (!selectedCircleId) return;
+    let active = true;
+    setCircleDetailLoading(true);
+    setCircleDetailError("");
+    api.getPlatformCircle(selectedCircleId).then((result) => {
+      if (active) setSelectedCircle(result);
+    }).catch((cause: unknown) => {
+      if (active) setCircleDetailError(errorText(cause));
+    }).finally(() => {
+      if (active) setCircleDetailLoading(false);
+    });
+    return () => { active = false; };
+  }, [selectedCircleId, reloadId]);
+
+  async function submitAction(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!pendingAction || actionReason.trim().length < 5) return;
+    const targetId = pendingAction.kind === "user" ? pendingAction.user.id : pendingAction.circle.id;
+    setSavingId(targetId);
+    setActionError("");
+    try {
+      if (pendingAction.kind === "user") {
+        await api.setPlatformUserStatus(pendingAction.user.id, pendingAction.status, actionReason.trim());
+        notify(pendingAction.status === "suspended" ? "User suspended and session access revoked." : "User reactivated.");
+      } else {
+        await api.setPlatformCircleStatus(pendingAction.circle.id, pendingAction.status, actionReason.trim());
+        notify(pendingAction.status === "archived" ? "Circle archived." : "Circle restored.");
+      }
+      setPendingAction(null);
+      setActionReason("");
+      setReloadId((current) => current + 1);
+    } catch (cause: unknown) {
+      setActionError(errorText(cause));
+    } finally {
+      setSavingId("");
+    }
+  }
+
+  async function downloadUserReport() {
+    if (Boolean(reportFromInput) !== Boolean(reportToInput)) {
+      notify("Choose both dates, or clear both dates for an all-time report.", "error");
+      return;
+    }
+    if (reportFromInput && reportToInput && reportFromInput > reportToInput) {
+      notify("The end date must be on or after the start date.", "error");
+      return;
+    }
+    setUserReportExporting(true);
+    const filters = {
+      q: reportSearch.trim(),
+      status: reportStatusInput || undefined,
+      from: reportFromInput || undefined,
+      to: reportToInput || undefined,
+    };
+    setReportQuery(filters.q ?? "");
+    setReportStatus(filters.status ?? "");
+    setReportFrom(filters.from ?? "");
+    setReportTo(filters.to ?? "");
+    setUserReportPage(1);
+    try {
+      await api.downloadPlatformUserReport(filters);
+      notify("Full filtered user report downloaded.");
+    } catch (cause: unknown) {
+      notify(errorText(cause), "error");
+    } finally {
+      setUserReportExporting(false);
+    }
+  }
+
+  const metrics = overview?.metrics;
+  const sections: { id: PlatformSection; label: string }[] = [
+    { id: "overview", label: "Overview" },
+    { id: "users", label: "Users" },
+    { id: "userReport", label: "User reports" },
+    { id: "circles", label: "Circles" },
+    { id: "payments", label: "Payments" },
+    { id: "audit", label: "Admin activity" },
+  ];
+  function openAction(action: PlatformAdminAction) {
+    setActionReason("");
+    setActionError("");
+    setPendingAction(action);
+  }
+
+  return <section className="page-content screen-page platform-admin-page">
+    <div className="page-heading"><p className="eyebrow">RESTRICTED WORKSPACE</p><h1>Platform Admin</h1>
+      <p className="page-subtitle">Operate SusuCircle’s user, circle, and payment workflows from one secure workspace.</p></div>
+    <section className="platform-admin-notice"><ShieldCheck size={18} />
+      <p>Restricted to server-authorized administrators. Sensitive actions require a reason and are recorded in the admin activity log.</p>
+    </section>
+
+    <nav className="platform-admin-nav" aria-label="Platform administration sections">
+      {sections.map((item) => <button key={item.id} type="button" aria-current={section === item.id ? "page" : undefined}
+        className={section === item.id ? "platform-admin-nav-active" : ""}
+        onClick={() => setSection(item.id)}>{item.label}</button>)}
+      <button className="platform-refresh" type="button" onClick={() => setReloadId((current) => current + 1)}><Activity size={15} /> Refresh data</button>
+    </nav>
+
+    {section === "overview" && <>
+      <section className="platform-metrics" aria-label="Platform metrics">
+        {overviewError ? <div className="platform-section-error"><ErrorPanel message={overviewError}
+          onRetry={() => setReloadId((current) => current + 1)} /></div>
+          : overviewLoading && !metrics ? <div className="platform-section-loading">Loading platform activity…</div>
+            : metrics && <>
+              <DashboardMetric icon={<Users size={22} />} label="Users" value={String(metrics.users)}
+                detail={`${metrics.suspendedUsers} suspended`} tint="green" />
+              <DashboardMetric icon={<Users size={22} />} label="Circles" value={String(metrics.circles)}
+                detail={`${metrics.activeCircles} active · ${metrics.completedCircles} completed · ${metrics.archivedCircles} archived`} tint="green" />
+              <DashboardMetric icon={<Coins size={22} />} label="Paid contributions" value={money(metrics.contributionAmount)}
+                detail={`${metrics.paidContributions} of ${metrics.contributions} records`} tint="green" />
+              <DashboardMetric icon={<HandCoins size={22} />} label="Recorded payouts" value={money(metrics.payoutAmount)}
+                detail={`${metrics.payouts} payout${metrics.payouts === 1 ? "" : "s"} recorded`} tint="gold" />
+              <DashboardMetric icon={<CreditCard size={22} />} label="Payments" value={String(metrics.payments)}
+                detail={`${metrics.failedPayments} failed · ${metrics.pendingPayments} pending`} tint="gold" />
+            </>}
+      </section>
+      <div className="platform-overview-grid">
+        <section className="panel platform-admin-section">
+          <div className="panel-heading"><div><h2>Recent circle activity</h2><p>Recorded contributions and payouts across SusuCircle.</p></div></div>
+          {overviewError ? null : overviewLoading && !overview ? <div className="platform-section-loading">Loading activity…</div>
+            : overview?.recentActivity.length ? <div className="platform-activity-list">{overview.recentActivity.map((item) =>
+              <article className="platform-activity-row" key={item.id}>
+                <span className={`activity-kind-icon activity-kind-${item.kind === "payout" ? "payout_recorded" : "contribution_paid"}`}>
+                  {item.kind === "payout" ? <Trophy size={17} /> : <Activity size={17} />}
+                </span>
+                <p><strong>{item.memberName}</strong> {item.kind === "payout" ? "received a recorded payout" : `recorded a ${item.status} contribution`}
+                  {" "}in <strong>{item.circleName}</strong>, round {item.round}.</p>
+                <span className="platform-activity-amount">{money(item.amount)}</span>
+                <time dateTime={item.createdAt}>{prettyDate(item.createdAt)}</time>
+              </article>)}</div>
+              : <div className="empty-inline"><h3>No activity yet</h3><p>Recorded contributions and payouts will appear here.</p></div>}
+        </section>
+        <section className="panel platform-admin-section">
+          <div className="panel-heading"><div><h2>Payment health</h2><p>Read-only view of hosted contribution payments. Payouts remain manually recorded by circle admins.</p></div></div>
+          {metrics ? <div className="platform-payment-health">
+            <div><span className="status-pill status-succeeded">Succeeded</span><strong>{metrics.succeededPayments}</strong><small>{money(metrics.succeededPaymentAmount)} processed</small></div>
+            <div><span className="status-pill status-pending">Pending</span><strong>{metrics.pendingPayments + metrics.initializingPayments}</strong><small>{metrics.initializingPayments} initializing</small></div>
+            <div><span className="status-pill status-failed">Failed</span><strong>{metrics.failedPayments}</strong><small>Review provider references in Payments</small></div>
+          </div> : <div className="platform-section-loading">Payment summary unavailable.</div>}
+          <button className="button button-outline platform-inline-link" type="button" onClick={() => setSection("payments")}>Open payments <ArrowRight size={15} /></button>
+        </section>
+      </div>
+    </>}
+
+    {section === "users" && <section className="panel platform-admin-section">
+      <div className="panel-heading"><div><h2>User management</h2><p>Review account and circle activity. Suspending revokes sessions; allowlisted platform administrators are protected.</p></div></div>
+      <form className="platform-search-form" onSubmit={(event) => {
+        event.preventDefault();
+        setUserPage(1);
+        setUserQuery(userSearch.trim());
+      }}>
+        <label className="screen-search"><Search size={16} /><span className="sr-only">Search users</span>
+          <input value={userSearch} onChange={(event) => setUserSearch(event.target.value)} placeholder="Search name or email" /></label>
+        <label className="platform-filter-label">Status<select aria-label="Filter users by status" value={userStatus}
+          onChange={(event) => { setUserStatus(event.target.value as typeof userStatus); setUserPage(1); }}>
+          <option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option>
+        </select></label>
+        <button className="button button-outline" type="submit">Search</button>
+      </form>
+      {usersError && <ErrorPanel message={usersError} onRetry={() => setReloadId((current) => current + 1)} />}
+      {usersLoading && !users.length ? <div className="platform-section-loading">Loading users…</div>
+        : users.length ? <div className="platform-table-wrap"><table className="platform-table">
+          <thead><tr><th scope="col">User</th><th scope="col">Status / role</th><th scope="col">Joined</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+          <tbody>{users.map((user) => <tr key={user.id}>
+            <td><strong>{user.name}</strong><small>{user.email}</small></td>
+            <td><span className={`status-pill status-${user.status}`}>{user.status}</span>
+              {user.isPlatformAdmin && <span className="admin-pill">Platform admin</span>}</td>
+            <td>{prettyDate(user.createdAt)}</td>
+            <td className="platform-row-actions"><button className="button button-outline platform-action" type="button"
+              onClick={() => { setSelectedUser(null); setSelectedUserId(user.id); }}>View</button>
+              {user.isPlatformAdmin ? <span className="platform-protected-label">Protected</span>
+                : <button className="button button-outline platform-action" type="button" disabled={savingId === user.id}
+                  onClick={() => openAction({ kind: "user", user, status: user.status === "suspended" ? "active" : "suspended" })}>
+                  {user.status === "suspended" ? "Reactivate" : "Suspend"}</button>}</td>
+          </tr>)}</tbody>
+        </table></div> : !usersError && <div className="empty-inline"><h3>No matching users</h3><p>Try a different name or status.</p></div>}
+      <PlatformPagination page={userPage} total={userTotal} pageSize={25} onChange={setUserPage} />
+    </section>}
+
+    {section === "userReport" && <div className="platform-user-report">
+      <section className="panel platform-admin-section platform-report-filter-panel">
+        <div className="panel-heading"><div><h2>User reports</h2>
+          <p>Account, savings-circle, contribution, payout, payment, and notification activity in one report.</p></div></div>
+        <form className="platform-report-filters" onSubmit={(event) => {
+          event.preventDefault();
+          if (Boolean(reportFromInput) !== Boolean(reportToInput)) {
+            notify("Choose both dates, or clear both dates for an all-time report.", "error");
+            return;
+          }
+          if (reportFromInput && reportToInput && reportFromInput > reportToInput) {
+            notify("The end date must be on or after the start date.", "error");
+            return;
+          }
+          setReportQuery(reportSearch.trim());
+          setReportStatus(reportStatusInput);
+          setReportFrom(reportFromInput);
+          setReportTo(reportToInput);
+          setUserReportPage(1);
+        }}>
+          <label className="platform-report-search">Search accounts
+            <input value={reportSearch} onChange={(event) => setReportSearch(event.target.value)} placeholder="Name or email" /></label>
+          <label className="platform-filter-label">Account status
+            <select value={reportStatusInput} onChange={(event) => setReportStatusInput(event.target.value as typeof reportStatusInput)}>
+              <option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option>
+            </select></label>
+          <label className="platform-filter-label">From date
+            <input type="date" value={reportFromInput} required={Boolean(reportToInput)}
+              onChange={(event) => setReportFromInput(event.target.value)} /></label>
+          <label className="platform-filter-label">To date
+            <input type="date" value={reportToInput} required={Boolean(reportFromInput)}
+              onChange={(event) => setReportToInput(event.target.value)} /></label>
+          <button className="button button-outline" type="submit">Apply filters</button>
+          <button className="button button-outline" type="button" onClick={() => {
+            setReportFromInput("");
+            setReportToInput("");
+            setReportFrom("");
+            setReportTo("");
+            setUserReportPage(1);
+          }}>All time</button>
+          <button className="button button-primary platform-report-export" type="button" disabled={userReportExporting}
+            onClick={() => void downloadUserReport()}><ArrowDownLeft size={15} />{userReportExporting ? "Preparing CSV…" : "Download full CSV"}</button>
+        </form>
+        <p className="platform-report-note">Activity totals use the selected dates. Circle membership totals are lifetime. Search/status narrow the account table and CSV; summary cards remain platform-wide. The full CSV includes every matching account, not only this page. Last-sign-in tracking starts with this release; earlier login times cannot be reconstructed.</p>
+        {userReportError && <ErrorPanel message={userReportError} onRetry={() => setReloadId((current) => current + 1)} />}
+      </section>
+
+      {userReportLoading && !userReport ? <div className="platform-section-loading">Preparing user report…</div>
+        : userReport && <>
+          <section className="platform-report-metrics" aria-label="User report summary">
+            <DashboardMetric icon={<Users size={20} />} label="Total accounts" value={String(userReport.metrics.totalUsers)}
+              detail={`${userReport.metrics.activeUsers} active · ${userReport.metrics.suspendedUsers} suspended`} tint="green" />
+            <DashboardMetric icon={<TrendingUp size={20} />} label="New accounts" value={String(userReport.metrics.newUsers)}
+              detail={userReport.range.from ? `${prettyDate(userReport.range.from)} – ${prettyDate(userReport.range.to ?? "")}` : "All time"} tint="green" />
+            <DashboardMetric icon={<Users size={20} />} label="Accounts last signed in" value={String(userReport.metrics.lastSignInUsers)}
+              detail={userReport.range.from ? "Latest sign-in falls in this period" : "Accounts with a recorded sign-in"} tint="green" />
+            <DashboardMetric icon={<Users size={20} />} label="Circle participants" value={String(userReport.metrics.circleParticipants)}
+              detail={`${userReport.metrics.platformAdmins} platform administrator${userReport.metrics.platformAdmins === 1 ? "" : "s"}`} tint="green" />
+            <DashboardMetric icon={<Coins size={20} />} label="Paid contributions" value={String(userReport.metrics.paidContributions)}
+              detail={`${money(userReport.metrics.paidContributionAmount)} recorded`} tint="green" />
+            <DashboardMetric icon={<HandCoins size={20} />} label="Payouts" value={String(userReport.metrics.payoutCount)}
+              detail={`${money(userReport.metrics.payoutAmount)} recorded`} tint="gold" />
+            <DashboardMetric icon={<CreditCard size={20} />} label="Payments" value={String(userReport.metrics.paymentCount)}
+              detail={`${userReport.metrics.succeededPayments} succeeded · ${userReport.metrics.failedPayments} failed`} tint="gold" />
+            <DashboardMetric icon={<Bell size={20} />} label="Notifications" value={String(userReport.metrics.notificationCount)}
+              detail={`${userReport.metrics.unreadNotificationCount} unread`} tint="green" />
+            <DashboardMetric icon={<Activity size={20} />} label="Contribution follow-up" value={String(userReport.metrics.pendingContributions + userReport.metrics.missedContributions)}
+              detail={`${userReport.metrics.pendingContributions} pending · ${userReport.metrics.missedContributions} missed`} tint="gold" />
+          </section>
+
+          <section className="panel platform-admin-section platform-signup-panel">
+            <div className="panel-heading"><div><h2>New account registrations</h2>
+              <p>{userReport.range.from ? "Registrations within the selected period" : "Monthly registrations over the past 12 months"} · grouped by {userReport.trendUnit}.</p></div></div>
+            {userReport.signupTrend.length ? <div className="platform-signup-chart" role="img" aria-label="New account registrations over time">
+              {(() => {
+                const maxCount = Math.max(1, ...userReport.signupTrend.map((point) => point.count));
+                const labelStride = Math.max(1, Math.ceil(userReport.signupTrend.length / 9));
+                return userReport.signupTrend.map((point, index) => <div className="platform-signup-column" key={point.date}
+                  title={`${prettyDate(point.date)}: ${point.count} new account${point.count === 1 ? "" : "s"}`}>
+                  <div className="platform-signup-bar-area"><span>{point.count || ""}</span>
+                    <i style={{ height: `${point.count ? Math.max(5, (point.count / maxCount) * 100) : 2}%` }} /></div>
+                  <time>{index % labelStride === 0 || index === userReport.signupTrend.length - 1
+                    ? new Intl.DateTimeFormat("en-GH", { day: "numeric", month: "short", timeZone: "UTC" })
+                      .format(new Date(`${point.date}T00:00:00.000Z`))
+                    : ""}</time>
+                </div>);
+              })()}
+            </div> : <div className="empty-inline"><h3>No registration data</h3><p>New accounts will appear in this trend.</p></div>}
+          </section>
+
+          <section className="panel platform-admin-section">
+            <div className="panel-heading"><div><h2>Account activity details</h2>
+              <p>Activity columns follow the selected date range. “Joined” and circle membership counts are lifetime account details.</p></div></div>
+            {userReportLoading && <p className="platform-report-updating" role="status">Updating report…</p>}
+            {userReport.users.length ? <div className="platform-table-wrap"><table className="platform-table platform-user-report-table">
+              <thead><tr><th scope="col">Account</th><th scope="col">Status / role</th><th scope="col">Joined</th><th scope="col">Last sign-in</th>
+                <th scope="col">Circles</th><th scope="col">Contributions</th><th scope="col">Paid total</th>
+                <th scope="col">Payouts</th><th scope="col">Payments S/P/F</th><th scope="col">Notifications</th>
+                <th scope="col">Last recorded activity</th><th scope="col"><span className="sr-only">Details</span></th></tr></thead>
+              <tbody>{userReport.users.map((user) => <tr key={user.id}>
+                <td><strong>{user.name}</strong><small>{user.email}</small><small className="platform-report-user-id">ID: {user.id}</small></td>
+                <td><span className={`status-pill status-${user.status}`}>{user.status}</span>
+                  {user.isPlatformAdmin && <span className="admin-pill">Platform admin</span>}</td>
+                <td>{prettyDate(user.createdAt)}</td>
+                <td>{user.lastLoginAt ? prettyDate(user.lastLoginAt) : "Not recorded yet"}</td>
+                <td>{user.circlesJoined} joined<small>{user.circlesAdministered} administered</small></td>
+                <td>{user.contributions.paid} paid<small>{user.contributions.pending} pending · {user.contributions.missed} missed</small></td>
+                <td>{money(user.contributions.paidAmount)}</td>
+                <td>{user.payouts.count}<small>{money(user.payouts.amount)}</small></td>
+                <td>{user.payments.succeeded} / {user.payments.pending + user.payments.initializing} / {user.payments.failed}
+                  <small>{money(user.payments.succeededAmount)} succeeded</small></td>
+                <td>{user.notifications.count}<small>{user.notifications.unread} unread</small></td>
+                <td>{user.lastActivityAt ? prettyDate(user.lastActivityAt) : "No recorded activity"}</td>
+                <td><button className="button button-outline platform-action" type="button" onClick={() => {
+                  setSelectedUser(null);
+                  setSelectedUserId(user.id);
+                }}>View</button></td>
+              </tr>)}</tbody>
+            </table></div> : !userReportError && <div className="empty-inline"><h3>No matching accounts</h3>
+              <p>Adjust the search or status filter to see other users.</p></div>}
+            <PlatformPagination page={userReportPage} total={userReport.total} pageSize={userReport.pageSize} onChange={setUserReportPage} />
+          </section>
+        </>}
+    </div>}
+
+    {section === "circles" && <section className="panel platform-admin-section">
+      <div className="panel-heading"><div><h2>Circle management</h2><p>Inspect members, contribution completion, and payout progress. Archiving preserves every existing record.</p></div></div>
+      <form className="platform-search-form" onSubmit={(event) => {
+        event.preventDefault();
+        setCirclePage(1);
+        setCircleQuery(circleSearch.trim());
+      }}>
+        <label className="screen-search"><Search size={16} /><span className="sr-only">Search circles</span>
+          <input value={circleSearch} onChange={(event) => setCircleSearch(event.target.value)} placeholder="Search circle or admin name" /></label>
+        <label className="platform-filter-label">Status<select aria-label="Filter circles by status" value={circleStatus}
+          onChange={(event) => { setCircleStatus(event.target.value as typeof circleStatus); setCirclePage(1); }}>
+          <option value="">All statuses</option><option value="active">Active</option><option value="completed">Completed</option><option value="archived">Archived</option>
+        </select></label>
+        <button className="button button-outline" type="submit">Search</button>
+      </form>
+      {circlesError && <ErrorPanel message={circlesError} onRetry={() => setReloadId((current) => current + 1)} />}
+      {circlesLoading && !circles.length ? <div className="platform-section-loading">Loading circles…</div>
+        : circles.length ? <div className="platform-table-wrap"><table className="platform-table">
+          <thead><tr><th scope="col">Circle</th><th scope="col">Status</th><th scope="col">Members</th><th scope="col">Payouts</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+          <tbody>{circles.map((circle) => <tr key={circle.id}>
+            <td><strong>{circle.name}</strong><small>Admin: {circle.adminName} · {money(circle.amount)} per member</small></td>
+            <td><span className={`status-pill status-${circle.status}`}>{circle.status}</span></td>
+            <td>{circle.memberCount}</td><td>{circle.payoutCount}</td>
+            <td className="platform-row-actions"><button className="button button-outline platform-action" type="button"
+              onClick={() => { setSelectedCircle(null); setSelectedCircleId(circle.id); }}>Inspect</button>
+              <button className="button button-outline platform-action" type="button" disabled={savingId === circle.id}
+                onClick={() => openAction({ kind: "circle", circle, status: circle.status === "archived" ? "active" : "archived" })}>
+                {circle.status === "archived" ? "Restore" : "Archive"}</button></td>
+          </tr>)}</tbody>
+        </table></div> : !circlesError && <div className="empty-inline"><h3>No matching circles</h3><p>Try another circle name, admin, or status.</p></div>}
+      <PlatformPagination page={circlePage} total={circleTotal} pageSize={25} onChange={setCirclePage} />
+    </section>}
+
+    {section === "payments" && <section className="panel platform-admin-section">
+      <div className="panel-heading"><div><h2>Payment monitoring</h2><p>Provider transaction status for contribution checkout. This portal does not edit payment or payout records.</p></div></div>
+      <form className="platform-search-form" onSubmit={(event) => {
+        event.preventDefault();
+        setPaymentPage(1);
+        setPaymentQuery(paymentSearch.trim());
+      }}>
+        <label className="screen-search"><Search size={16} /><span className="sr-only">Search payments</span>
+          <input value={paymentSearch} onChange={(event) => setPaymentSearch(event.target.value)} placeholder="Search reference, user, or circle" /></label>
+        <label className="platform-filter-label">Status<select aria-label="Filter payments by status" value={paymentStatus}
+          onChange={(event) => { setPaymentStatus(event.target.value as typeof paymentStatus); setPaymentPage(1); }}>
+          <option value="">All statuses</option><option value="initializing">Initializing</option><option value="pending">Pending</option>
+          <option value="succeeded">Succeeded</option><option value="failed">Failed</option>
+        </select></label>
+        <button className="button button-outline" type="submit">Search</button>
+      </form>
+      {paymentsError && <ErrorPanel message={paymentsError} onRetry={() => setReloadId((current) => current + 1)} />}
+      {paymentsLoading && !payments.length ? <div className="platform-section-loading">Loading payments…</div>
+        : payments.length ? <div className="platform-table-wrap"><table className="platform-table">
+          <thead><tr><th scope="col">Transaction</th><th scope="col">Account / circle</th><th scope="col">Amount</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead>
+          <tbody>{payments.map((payment) => <tr key={payment.id}>
+            <td><code className="platform-payment-reference">{payment.reference}</code><small>Round {payment.round ?? "—"}</small></td>
+            <td><strong>{payment.customerName}</strong><small>{payment.customerEmail} · {payment.circleName}</small></td>
+            <td>{money(payment.amount)}</td>
+            <td><span className={`status-pill status-${payment.status}`}>{payment.status}</span></td>
+            <td>{prettyDate(payment.createdAt)}</td>
+          </tr>)}</tbody>
+        </table></div> : !paymentsError && <div className="empty-inline"><h3>No matching payments</h3><p>Try another reference or status.</p></div>}
+      <PlatformPagination page={paymentPage} total={paymentTotal} pageSize={25} onChange={setPaymentPage} />
+    </section>}
+
+    {section === "audit" && <section className="panel platform-admin-section">
+      <div className="panel-heading"><div><h2>Admin activity</h2><p>Account suspension/reactivation and circle archive/restore actions, including who performed them and why.</p></div></div>
+      {auditError && <ErrorPanel message={auditError} onRetry={() => setReloadId((current) => current + 1)} />}
+      {auditLoading && !auditRecords.length ? <div className="platform-section-loading">Loading admin activity…</div>
+        : auditRecords.length ? <div className="platform-table-wrap"><table className="platform-table platform-audit-table">
+          <thead><tr><th scope="col">Action</th><th scope="col">Administrator</th><th scope="col">Reason</th><th scope="col">When</th></tr></thead>
+          <tbody>{auditRecords.map((record) => <tr key={record.id}>
+            <td><strong>{record.action.replaceAll("_", " ")}</strong><small>{record.targetType}: {record.targetName} · {record.previousStatus} → {record.status}</small></td>
+            <td>{record.actorName}</td><td className="platform-audit-reason">{record.reason}</td><td>{prettyDate(record.createdAt)}</td>
+          </tr>)}</tbody>
+        </table></div> : !auditError && <div className="empty-inline"><h3>No administrator actions yet</h3><p>Reasoned account and circle changes will be recorded here.</p></div>}
+      <PlatformPagination page={auditPage} total={auditTotal} pageSize={25} onChange={setAuditPage} />
+    </section>}
+
+    {pendingAction && <CircleDialog
+      title={pendingAction.kind === "user"
+        ? pendingAction.status === "suspended" ? "Suspend user account" : "Reactivate user account"
+        : pendingAction.status === "archived" ? "Archive circle" : "Restore circle"}
+      description={pendingAction.kind === "user"
+        ? `${pendingAction.status === "suspended" ? `${pendingAction.user.name} will be signed out and unable to sign in until reactivated.` : `${pendingAction.user.name} will be able to sign in again.`}`
+        : `${pendingAction.status === "archived" ? `${pendingAction.circle.name} will no longer accept circle activity.` : `${pendingAction.circle.name} will be restored to its active or completed state.`}`}
+      onClose={() => setPendingAction(null)}>
+      <form className="dialog-form" onSubmit={(event) => void submitAction(event)}>
+        <label className="form-label">Reason for this action<textarea value={actionReason} onChange={(event) => setActionReason(event.target.value)}
+          required minLength={5} maxLength={500} rows={3} placeholder="Add a concise reason for the audit record" /></label>
+        <p className="form-hint">The acting administrator, affected record, status change, and reason are recorded in Admin activity.</p>
+        {actionError && <p className="form-error" role="alert">{actionError}</p>}
+        <div className="dialog-actions"><button className="button button-outline" type="button" onClick={() => setPendingAction(null)}>Cancel</button>
+          <button className="button button-primary" type="submit" disabled={Boolean(savingId) || actionReason.trim().length < 5}>
+            {savingId ? "Saving…" : "Confirm action"}</button></div>
+      </form>
+    </CircleDialog>}
+
+    {selectedUserId && <CircleDialog wide title="User account" description="Account and savings-circle activity. Passwords and authentication credentials are never exposed." onClose={() => setSelectedUserId("")}>
+      {userDetailLoading ? <div className="platform-section-loading">Loading account details…</div>
+        : userDetailError ? <ErrorPanel message={userDetailError} onRetry={() => setReloadId((current) => current + 1)} />
+          : selectedUser && <div className="platform-detail-content">
+            <div className="platform-detail-heading"><div><strong>{selectedUser.user.name}</strong><span>{selectedUser.user.email}</span></div>
+              <span className={`status-pill status-${selectedUser.user.status}`}>{selectedUser.user.status}</span></div>
+            <p className="platform-detail-caption">Joined {prettyDate(selectedUser.user.createdAt)} · {selectedUser.user.isPlatformAdmin ? "Platform administrator" : "Standard account"}</p>
+            <h3>Circle participation</h3>
+            {selectedUser.circles.length ? <div className="platform-table-wrap"><table className="platform-table">
+              <thead><tr><th scope="col">Circle</th><th scope="col">Role / order</th><th scope="col">Contributions</th><th scope="col">Payouts</th></tr></thead>
+              <tbody>{selectedUser.circles.map((circle) => <tr key={circle.id}>
+                <td><strong>{circle.name}</strong><small>{circle.status} · {money(circle.amount)} per round</small></td>
+                <td>{circle.isAdmin ? "Circle admin" : `Position ${circle.payoutPosition}`}</td>
+                <td>{circle.paidContributions}/{circle.contributions} paid · {money(circle.contributionAmount)}</td>
+                <td>{circle.payouts} · {money(circle.payoutAmount)}</td>
+              </tr>)}</tbody>
+            </table></div> : <div className="empty-inline"><h3>No circles yet</h3><p>This account has not joined a savings circle.</p></div>}
+          </div>}
+    </CircleDialog>}
+
+    {selectedCircleId && <CircleDialog wide title="Circle overview" description="Membership and recorded contribution/payout progress. Invite codes are intentionally not shown." onClose={() => setSelectedCircleId("")}>
+      {circleDetailLoading ? <div className="platform-section-loading">Loading circle details…</div>
+        : circleDetailError ? <ErrorPanel message={circleDetailError} onRetry={() => setReloadId((current) => current + 1)} />
+          : selectedCircle && <div className="platform-detail-content">
+            <div className="platform-detail-heading"><div><strong>{selectedCircle.circle.name}</strong><span>Admin: {selectedCircle.circle.adminName}</span></div>
+              <span className={`status-pill status-${selectedCircle.circle.status}`}>{selectedCircle.circle.status}</span></div>
+            <div className="platform-detail-stat-row"><span>{selectedCircle.circle.memberCount} members</span><span>{selectedCircle.circle.contributionCount} contribution records</span>
+              <span>{selectedCircle.circle.payoutCount} payouts</span><span>{money(selectedCircle.circle.amount)} per member / round</span></div>
+            <h3>Members and progress</h3>
+            {selectedCircle.circle.members.length ? <div className="platform-table-wrap"><table className="platform-table">
+              <thead><tr><th scope="col">Member</th><th scope="col">Order</th><th scope="col">Contributions</th><th scope="col">Payouts</th></tr></thead>
+              <tbody>{selectedCircle.circle.members.map((member) => <tr key={member.id}>
+                <td><strong>{member.name}</strong><small>{member.isAdmin ? "Circle admin · " : ""}{member.userStatus}</small></td>
+                <td>{member.payoutPosition}</td>
+                <td>{member.paidContributions} paid · {member.pendingContributions} pending · {member.missedContributions} missed</td>
+                <td>{member.payouts} · {money(member.payoutAmount)}</td>
+              </tr>)}</tbody>
+            </table></div> : <div className="empty-inline"><h3>No members</h3><p>This circle does not currently have any memberships.</p></div>}
+          </div>}
+    </CircleDialog>}
+  </section>;
+}
+
+function PlatformPagination({ page, total, pageSize, onChange }: {
+  page: number; total: number; pageSize: number; onChange: (page: number) => void;
+}) {
+  const pages = Math.ceil(total / pageSize);
+  if (pages <= 1) return null;
+  return <div className="platform-pagination">
+    <span>Page {page} of {pages} · {total} records</span>
+    <div><button className="button button-outline" type="button" disabled={page <= 1} onClick={() => onChange(page - 1)}>Previous</button>
+      <button className="button button-outline" type="button" disabled={page >= pages} onClick={() => onChange(page + 1)}>Next</button></div>
+  </div>;
+}
+
 function SettingsPage() {
   return <section className="page-content screen-page">
     <div className="page-heading"><p className="eyebrow">PREFERENCES</p><h1>Settings</h1>
@@ -1004,11 +1680,110 @@ function SettingsPage() {
   </section>;
 }
 
-function HelpPage() {
+type HelpCategory =
+  | "Getting started"
+  | "Circles & members"
+  | "Contributions & payouts"
+  | "Payments & safety"
+  | "Account & security";
+
+type HelpArticle = { category: HelpCategory; title: string; answer: string };
+
+const helpArticles: HelpArticle[] = [
+  {
+    category: "Getting started",
+    title: "What is SusuCircle?",
+    answer: "SusuCircle helps a savings group keep one shared record of its members, contribution rounds and payout turns. Your group still agrees on its own rules and coordinates payouts together.",
+  },
+  {
+    category: "Getting started",
+    title: "How do I create a circle?",
+    answer: "Sign in, open My Circles and choose Create a circle. Add a name, contribution amount, frequency and first round date. You can invite members after the circle is created.",
+  },
+  {
+    category: "Getting started",
+    title: "How do I join a circle?",
+    answer: "Ask a circle admin for its invite code. Sign in or create an account, choose Join a Circle and enter the code to join.",
+  },
+  {
+    category: "Circles & members",
+    title: "How do I invite people to my circle?",
+    answer: "A circle admin can share the circle's invite code from its details. Each person should sign in to their own account and use Join a Circle with that code.",
+  },
+  {
+    category: "Circles & members",
+    title: "How are contribution dates calculated?",
+    answer: "The circle's frequency and start date determine its round dates. Dates use the Africa/Accra calendar, and the saved schedule is updated when the circle's schedule or membership changes.",
+  },
+  {
+    category: "Circles & members",
+    title: "Who manages the circle and payout order?",
+    answer: "The circle admin manages circle details and member records. The group should agree on payout order together; the admin can record each payout in the circle after it has been arranged.",
+  },
+  {
+    category: "Contributions & payouts",
+    title: "How do I record a contribution?",
+    answer: "Open the circle and its Contributions section to review round records. Circle admins can add or update a contribution after confirming the payment with the member.",
+  },
+  {
+    category: "Contributions & payouts",
+    title: "Are payouts sent automatically?",
+    answer: "No. SusuCircle records payout turns, but does not transfer money to members. The group arranges each payout directly and the circle admin records it in the app.",
+  },
+  {
+    category: "Payments & safety",
+    title: "How do online payments work?",
+    answer: "If hosted checkout is enabled, a member can pay their own pending contribution through Paystack. Checkout availability depends on the service configuration. SusuCircle does not store card or mobile-money details.",
+  },
+  {
+    category: "Payments & safety",
+    title: "What should I do if a payment is still pending?",
+    answer: "Check the contribution record and allow time for the payment provider to confirm it. If it remains pending after payment, contact support with the circle, round and payment reference. Do not share your PIN or one-time code.",
+  },
+  {
+    category: "Payments & safety",
+    title: "How can I keep my account safe?",
+    answer: "Use a unique password, sign out on shared devices, and never share your password, payment PIN or one-time codes. SusuCircle support will not ask you to disclose them.",
+  },
+  {
+    category: "Account & security",
+    title: "How can I reset my password?",
+    answer: "Choose Forgot password on the sign-in screen and enter your account email. If email delivery is configured, you will receive a one-time reset link.",
+  },
+  {
+    category: "Account & security",
+    title: "How do I update my profile or photo?",
+    answer: "Open your account settings from the profile menu. You can update your profile details and upload or remove your profile photo there.",
+  },
+  {
+    category: "Account & security",
+    title: "How do I sign out?",
+    answer: "Choose Sign out at the bottom of the navigation menu. Your session is cleared from this device.",
+  },
+];
+
+const helpCategories: ("All topics" | HelpCategory)[] = [
+  "All topics",
+  "Getting started",
+  "Circles & members",
+  "Contributions & payouts",
+  "Payments & safety",
+  "Account & security",
+];
+
+function HelpPage({ isSignedIn }: { isSignedIn: boolean }) {
   const [search, setSearch] = useState("");
+  const [category, setCategory] = useState<(typeof helpCategories)[number]>("All topics");
   const [ticketLoading, setTicketLoading] = useState(false);
   const [ticketId, setTicketId] = useState("");
   const [ticketError, setTicketError] = useState("");
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.hash.split("?")[1] ?? "");
+    if (params.get("section") === "faqs") {
+      document.getElementById("help-faqs")?.scrollIntoView({ block: "start" });
+    }
+  }, []);
+
   async function submitTicket(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formElement = event.currentTarget;
@@ -1029,36 +1804,128 @@ function HelpPage() {
       setTicketLoading(false);
     }
   }
-  const questions = [
-    { title: "How do online payments work?", answer: "When Paystack is configured, members can use hosted checkout for their own pending contributions. Payouts are still arranged and recorded manually. SusuCircle never stores card or mobile-money details." },
-    { title: "How do I join a circle?", answer: "Ask a circle admin for an invite code, then choose Join a Circle and enter the code." },
-    { title: "How are contribution dates calculated?", answer: "Round due dates are persisted when a circle’s schedule or membership changes and use the Africa/Accra calendar." },
-    { title: "How do I add members?", answer: "Circle admins share an invite code. Each person joins the circle from their own account." },
-    { title: "How do I change my profile photo?", answer: "Open Account settings and choose Upload photo. The app resizes the selected image before saving it to your account." },
-    { title: "How can I reset my password?", answer: "Choose Forgot password on the sign-in screen. A one-time link will be sent if email delivery is configured for this service." },
-  ];
-  const filtered = questions.filter((item) => `${item.title} ${item.answer}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const query = search.trim().toLowerCase();
+  const filtered = helpArticles.filter((item) =>
+    (category === "All topics" || item.category === category)
+    && `${item.category} ${item.title} ${item.answer}`.toLowerCase().includes(query));
   return <section className="page-content screen-page">
-    <div className="page-heading"><p className="eyebrow">WE’RE HERE TO HELP</p><h1>Help &amp; Support</h1>
-      <p className="page-subtitle">Browse answers about your SusuCircle account.</p></div>
-    <section className="panel help-panel">
+    {!isSignedIn && <div className="help-public-header"><Logo href="#/" /><a className="back-link" href="#/">Back to home</a></div>}
+    <header className="help-hero">
+      <div className="help-hero-copy"><p className="eyebrow">YOUR SUSUCIRCLE GUIDE</p><h1>Help Centre</h1>
+        <p>Find clear answers about setting up a circle, keeping contribution records and coordinating payouts.</p>
+        <div className="help-hero-actions">{isSignedIn
+          ? <><a className="button button-primary" href="#/circles/new">Create a circle <ArrowRight size={16} /></a>
+            <a className="button button-outline" href="#/circles/join">Join a circle</a></>
+          : <><a className="button button-primary" href="#/register">Get started <ArrowRight size={16} /></a>
+            <a className="button button-outline" href="#/login">Sign in</a></>}
+        </div>
+      </div>
+      <aside className="help-guide-card"><span><BookOpen size={22} /></span>
+        <div><strong>How SusuCircle works</strong>
+          <p>Your group sets its rules. The app helps everyone keep a shared record of rounds, contributions and payout turns.</p></div>
+      </aside>
+    </header>
+    <HowItWorksSection />
+    <section className="panel help-panel" id="help-faqs" aria-labelledby="help-faq-heading">
+      <div className="help-faq-heading"><div><p className="eyebrow">QUICK ANSWERS</p><h2 id="help-faq-heading">Frequently asked questions</h2></div>
+        <span className="help-result-count" aria-live="polite">{filtered.length} {filtered.length === 1 ? "answer" : "answers"}</span>
+      </div>
       <label className="screen-search help-search"><Search size={17} /><span className="sr-only">Search help articles</span>
-        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search help articles" /></label>
-      <div className="help-topic-list">{filtered.map((item) =>
-        <details className="help-topic" key={item.title}><summary>{item.title}<ChevronDown size={16} /></summary><p>{item.answer}</p></details>)}
-        {filtered.length === 0 && <p className="panel-empty">No help articles match that search.</p>}</div>
-      <form className="support-form" onSubmit={(event) => void submitTicket(event)}>
-        <div className="support-form-heading"><span><CircleHelp size={22} /></span><div><strong>Still need help?</strong>
-          <p>Send a support request. Our team will reply to your account email.</p></div></div>
+        <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by topic or question" /></label>
+      <div className="help-category-list" role="group" aria-label="Filter help by topic">
+        {helpCategories.map((item) => <button key={item} type="button" className={`help-category${category === item ? " help-category-active" : ""}`}
+          aria-pressed={category === item} onClick={() => setCategory(item)}>{item}</button>)}
+      </div>
+      <div className="help-topic-list" aria-live="polite">{filtered.map((item) =>
+        <details className="help-topic" key={item.title}>
+          <summary><span className="help-topic-copy"><strong>{item.title}</strong><small>{item.category}</small></span><ChevronDown size={17} /></summary>
+          <p>{item.answer}</p>
+        </details>)}
+        {filtered.length === 0 && <div className="help-no-results"><CircleHelp size={21} />
+          <p>No answers match that search.</p><button className="text-button" type="button" onClick={() => { setSearch(""); setCategory("All topics"); }}>Clear filters</button>
+        </div>}
+      </div>
+    </section>
+    <section className="panel help-support-panel">
+      <div className="help-support-copy"><span className="help-support-icon"><CircleHelp size={22} /></span>
+        <p className="eyebrow">PERSONALIZED SUPPORT</p><h2>Contact Support</h2>
+        <p>{isSignedIn
+          ? "Send our team a support request. Include the circle and round if your question is about a contribution."
+          : "Sign in to send our team a support request. You can browse all help articles without an account."}</p>
+        {!isSignedIn && <div className="help-support-actions"><a className="button button-primary" href="#/login">Sign in to contact support <ArrowRight size={16} /></a>
+          <a className="button button-quiet" href="#/">Back to home</a></div>}
+      </div>
+      {isSignedIn && <form className="support-form" onSubmit={(event) => void submitTicket(event)}>
         <label className="form-label">Subject<input name="subject" required minLength={5} maxLength={120} placeholder="What do you need help with?" /></label>
-        <label className="form-label">Message<textarea name="message" required minLength={20} maxLength={4000} rows={5} placeholder="Describe the issue and the steps you took." /></label>
+        <label className="form-label">Message<textarea name="message" required minLength={20} maxLength={4000} rows={4} placeholder="Describe the issue and the steps you took." /></label>
         {ticketError && <p className="form-error" role="alert">{ticketError}</p>}
         {ticketId && <p className="form-success" role="status">Request queued. Ticket reference: {ticketId}</p>}
         <button className="button button-primary" type="submit" disabled={ticketLoading}>
           {ticketLoading ? "Sending…" : "Submit support request"} <ArrowRight size={16} />
         </button>
-      </form>
+      </form>}
     </section>
+  </section>;
+}
+
+function HowItWorksSection({ className = "" }: { className?: string }) {
+  const steps = [
+    { title: "Create or join a circle", detail: "Start a circle with your group or join one using an invite code from its admin." },
+    { title: "Agree on the plan", detail: "Set the contribution amount and schedule, then agree as a group on payout order." },
+    { title: "Keep records together", detail: "Members and admins can follow each round and record contributions as they are confirmed." },
+    { title: "Arrange each payout", detail: "Members coordinate payouts directly. The admin records each completed turn in SusuCircle." },
+  ];
+  return <section className={`panel help-how-it-works${className ? ` ${className}` : ""}`} aria-labelledby="how-it-works-heading">
+    <div className="help-how-heading"><p className="eyebrow">HOW IT WORKS</p>
+      <h2 id="how-it-works-heading">A simple way to save together</h2>
+      <p>SusuCircle keeps your group’s plan and progress easy to follow.</p>
+    </div>
+    <ol className="help-step-list">{steps.map((step, index) =>
+      <li className="help-step" key={step.title}>
+        <span className="help-step-number">{String(index + 1).padStart(2, "0")}</span>
+        <h3>{step.title}</h3><p>{step.detail}</p>
+      </li>)}
+    </ol>
+  </section>;
+}
+
+function LegalPage({ type }: { type: "privacy" | "terms" }) {
+  const isPrivacy = type === "privacy";
+  return <section className="page-content screen-page legal-page">
+    <a className="back-link" href="#/"><ArrowLeft size={16} /> Back to home</a>
+    <div className="page-heading"><p className="eyebrow">SUSUCIRCLE INFORMATION</p>
+      <h1>{isPrivacy ? "Privacy Policy" : "Terms & Conditions"}</h1>
+      <p className="page-subtitle">{isPrivacy
+        ? "A plain-language overview of the information SusuCircle uses to provide the service."
+        : "The basic terms for using SusuCircle to coordinate a savings group."}</p>
+    </div>
+    <article className="panel legal-panel">
+      {isPrivacy ? <>
+        <h2>Information used by the service</h2>
+        <p>SusuCircle uses account details such as your name and email address, circle membership, contribution and payout records, and any support message you submit.</p>
+        <h2>How information is used</h2>
+        <p>This information is used to operate accounts, show circle activity to the relevant members, keep records in sync, protect the service, and respond to support requests.</p>
+        <h2>Service providers</h2>
+        <p>Depending on configuration, the service uses hosting and database providers, Resend for email delivery, and Paystack for hosted checkout. Payment credentials are entered with the payment provider and are not stored by SusuCircle.</p>
+        <h2>Account and support data</h2>
+        <p>Your sign-in token is kept in this browser session. When email delivery is configured, support messages are sent to the support inbox set privately by the service operator; its contact details are not published on this site.</p>
+        <h2>Questions about your information</h2>
+        <p>Sign in and use Contact Support in the Help Centre to ask about your account or information.</p>
+      </> : <>
+        <h2>What SusuCircle does</h2>
+        <p>SusuCircle is a record-keeping and coordination tool for rotating savings groups. It is not a bank, does not hold group funds, and does not guarantee that members will make contributions.</p>
+        <h2>Group decisions and records</h2>
+        <p>Group members are responsible for agreeing on contribution amounts, schedules and payout order. Keep records accurate and confirm payments and payouts with the people involved.</p>
+        <h2>Payments and payouts</h2>
+        <p>When enabled, hosted contribution checkout is provided by Paystack. SusuCircle does not automatically transfer funds to circle members; payouts are arranged between members and recorded in the app.</p>
+        <h2>Accounts and acceptable use</h2>
+        <p>Keep your account credentials private and use the service only for lawful purposes. You are responsible for activity recorded through your account.</p>
+        <h2>Availability and updates</h2>
+        <p>Features and availability may change as the service develops.</p>
+      </>}
+      <p className="legal-draft-note">These plain-language pages are drafts, not legal advice. Review them for local legal requirements before production use.</p>
+      <a className="button button-outline legal-help-link" href="#/help">Visit the Help Centre <ArrowRight size={16} /></a>
+    </article>
   </section>;
 }
 
@@ -1152,6 +2019,29 @@ function ResultPage({ type, circleId }: { type: "success" | "error"; circleId?: 
   </section>;
 }
 
+function DashboardNotificationSummary() {
+  const [unreadCount, setUnreadCount] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [reloadId, setReloadId] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setError("");
+    api.getNotifications().then((result) => {
+      if (active) setUnreadCount(result.unreadCount);
+    }).catch((cause: unknown) => {
+      if (active) setError(errorText(cause));
+    });
+    return () => { active = false; };
+  }, [reloadId]);
+  return <section className="dashboard-notification-summary" aria-label="Notification summary">
+    <span className="dashboard-notification-icon"><Bell size={18} /></span>
+    <div><strong>Notifications</strong><p>{error || (unreadCount === null ? "Checking your inbox…" :
+      unreadCount > 0 ? `${unreadCount} unread update${unreadCount === 1 ? "" : "s"} from your circles.` : "You’re all caught up.")}</p></div>
+    {error && <button className="dashboard-text-button" type="button" onClick={() => setReloadId((current) => current + 1)}>Retry</button>}
+    <a className="button button-outline" href="#/notifications">Open inbox <ArrowRight size={15} /></a>
+  </section>;
+}
+
 function DashboardMetric({ icon, label, value, detail, tint, trend = null }: {
   icon: React.ReactNode;
   label: string;
@@ -1179,7 +2069,7 @@ function DashboardCircleCard({ snapshot }: { snapshot: CircleSnapshot }) {
     contribution.round === round && contribution.status === "paid");
   const percent = memberCount ? Math.min(100, Math.round((roundPayments.length / memberCount) * 100)) : 0;
   const collected = roundPayments.reduce((sum, contribution) => sum + contribution.amount, 0);
-  const roundDate = scheduledRoundDate(circle, round);
+  const roundDate = circle.status === "active" ? scheduledRoundDate(circle, round) : null;
 
   return <article className="dashboard-circle-card">
     <div className="dashboard-progress-ring" role="progressbar" aria-label={`${circle.name} round ${round} contributions`}
@@ -1190,7 +2080,7 @@ function DashboardCircleCard({ snapshot }: { snapshot: CircleSnapshot }) {
     <div className="dashboard-circle-info">
       <div className="dashboard-circle-title"><h3>{circle.name}</h3>
         <span className={`status-pill status-${circle.status}`}>{circle.status}</span></div>
-      <p className="dashboard-circle-meta">{memberCount} {memberCount === 1 ? "member" : "members"} <span>·</span>
+      <p className="dashboard-circle-meta">{memberCount} {memberCount === 1 ? "member" : "members"} <span>·</span>{" "}
         {circle.frequency === "biweekly" ? "Every 2 weeks" : `${circle.frequency[0].toUpperCase()}${circle.frequency.slice(1)}`} contributions</p>
       <div className="dashboard-round-heading"><strong>Round progress</strong><span>Round {round} of {memberCount}</span></div>
       <div className="dashboard-round-track" role="presentation"><span style={{ width: `${percent}%` }} /></div>
@@ -1198,8 +2088,8 @@ function DashboardCircleCard({ snapshot }: { snapshot: CircleSnapshot }) {
     </div>
     <div className="dashboard-circle-next">
       <span className="dashboard-circle-trophy"><Trophy size={23} /></span>
-      <small>Est. round date</small>
-      <strong>{shortDate(roundDate)}</strong>
+      <small>{circle.status === "active" ? "Est. round date" : circle.status === "completed" ? "Circle complete" : "Circle archived"}</small>
+      <strong>{roundDate ? shortDate(roundDate) : circle.status === "completed" ? "All rounds recorded" : "No active schedule"}</strong>
       <a href={`#/circle/${encodeURIComponent(circle.id)}`} className="button button-primary">View details <ArrowRight size={15} /></a>
     </div>
   </article>;
@@ -1457,12 +2347,13 @@ function CirclePage({ circleId, currentUserId, notify }: {
     <div className="circle-photo-banner"><img src="/images/circle-meeting.jpg" alt="Community members meeting together" /></div>
     <div className="circle-heading">
       <div className="circle-heading-title"><div className="circle-heading-avatar">{circle.name.slice(0, 1).toUpperCase()}</div>
-        <div><div className="circle-title-line"><h1>{circle.name}</h1><span className={`status-pill status-${circle.status}`}>{circle.status}</span></div>
-          <p>{money(circle.amount)} per member · {circle.frequency === "biweekly" ? "Every 2 weeks" : `Every ${circle.frequency}`} · Started {prettyDate(circle.startDate)}</p></div>
+        <div><div className="circle-title-line"><h1>{circle.name}</h1><span className={`status-pill status-${circle.status}`}>{circle.status}</span>
+          <span className="admin-pill">{isAdmin ? "Circle admin" : "Member"}</span></div>
+          <p>{money(circle.amount)} per member · {frequencyLabel(circle.frequency)} · Started {prettyDate(circle.startDate)}</p></div>
       </div>
       <div className="circle-heading-actions">
-        {isAdmin && <button className="button button-outline" onClick={() => go(`circle/${encodeURIComponent(circleId)}/invite`)}><Copy size={16} /> Invite members</button>}
-        {isAdmin && <button className="button button-outline" onClick={() => setDialog("edit")}><Settings size={16} /> Manage</button>}
+        {isAdmin && active && <button className="button button-outline" onClick={() => go(`circle/${encodeURIComponent(circleId)}/invite`)}><Copy size={16} /> Invite members</button>}
+        {isAdmin && active && <button className="button button-outline" onClick={() => setDialog("edit")}><Settings size={16} /> Manage</button>}
       </div>
     </div>
 
@@ -1478,7 +2369,7 @@ function CirclePage({ circleId, currentUserId, notify }: {
         <article className="feature-card">
           <div className="feature-eyebrow"><span className="live-dot" />{active ? "CURRENT ROUND" : circle.status.toUpperCase()}</div>
           <div className="feature-main"><div><h2>{active ? `Round ${circle.currentRound ?? circle.payoutCount + 1}` : circle.status === "completed" ? "Every turn, taken." : "Taking a pause."}</h2>
-            <p>{active ? `of ${circle.memberCount} · ${circle.frequency === "biweekly" ? "Every 2 weeks" : `Every ${circle.frequency}`}` : circle.status === "completed" ? "This circle completed all its payouts." : "This circle has been archived."}</p></div>
+            <p>{active ? `of ${circle.memberCount} · ${frequencyLabel(circle.frequency)}` : circle.status === "completed" ? "This circle completed all its payouts." : "This circle has been archived."}</p></div>
             <span className="feature-coin"><CircleDollarSign size={27} /></span></div>
           <div className="feature-progress"><div className="progress-track"><span style={{ width: `${circle.memberCount ? Math.min(100, circle.payoutCount / circle.memberCount * 100) : 0}%` }} /></div>
             <div className="progress-labels"><span>{circle.payoutCount} {circle.payoutCount === 1 ? "payout" : "payouts"} complete</span><span>{circle.memberCount} total turns</span></div></div>
@@ -1506,7 +2397,7 @@ function CirclePage({ circleId, currentUserId, notify }: {
             {isAdmin && paidCount < members.length && <small className="helper-text">Record all {members.length} contributions for round {circle.currentRound ?? circle.payoutCount + 1} first.</small>}
           </> : <div className="next-empty"><p>{circle.status === "completed" ? "All members have received their turn." : "No payout is currently due."}</p></div>}
         </article>
-        {isAdmin && circle.inviteCode && <article className="invite-card"><div className="invite-icon"><Users size={18} /></div>
+        {isAdmin && active && circle.inviteCode && <article className="invite-card"><div className="invite-icon"><Users size={18} /></div>
           <div><strong>Grow your circle</strong><p>Share the invite code with someone you save with.</p></div>
           <button className="button button-outline button-full" onClick={() => setDialog("invite")}><Copy size={16} /> Show invite code</button></article>}
         <article className="small-note"><ShieldCheck size={18} /><p><strong>Just keeping track.</strong> Hosted contributions may settle to the configured Paystack merchant; member payouts are arranged manually.</p></article>
@@ -1833,6 +2724,8 @@ function ProfilePage({ user, onUpdated, onSignOut, notify }: {
         </button>}
       </div>
       <small className="profile-photo-hint">JPEG, PNG or WebP. Images are resized before upload.</small>
+      <div className="profile-account-id"><small>Account ID</small><code>{user.id}</code>
+        <span>Use this ID for private platform-admin provisioning; do not post it publicly.</span></div>
       {avatarError && <p className="form-error profile-avatar-error" role="alert">{avatarError}</p>}
     </div>
       <form className="panel profile-form" onSubmit={(event) => void submit(event)}>
@@ -1841,8 +2734,8 @@ function ProfilePage({ user, onUpdated, onSignOut, notify }: {
         <label className="form-label">Full name<input name="name" defaultValue={user.name} required minLength={2} maxLength={80} autoComplete="name" /></label>
         <label className="form-label">Email address<input name="email" type="email" defaultValue={user.email} required autoComplete="email" /></label>
         <div className="form-divider" /><div className="panel-heading password-heading"><div><h2>Change password</h2><p>Leave blank to keep your current password.</p></div></div>
-        <label className="form-label">Current password<input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" /></label>
-        <label className="form-label">New password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} maxLength={72} autoComplete="new-password" placeholder="At least 8 characters" /></label>
+        <PasswordField label="Current password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" />
+        <PasswordField label="New password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} maxLength={72} autoComplete="new-password" placeholder="At least 8 characters" />
         <div className="form-actions"><button className="button button-primary" type="submit" disabled={saving}>{saving ? "Saving…" : "Save changes"}</button></div>
       </form>
     </div>
@@ -1856,7 +2749,7 @@ function ProfilePage({ user, onUpdated, onSignOut, notify }: {
 function WelcomePage() {
   return <main className="welcome-page">
     <header className="welcome-header"><Logo href="#/" /><span>Save Together. Grow Together.</span>
-      <a href="#/login" className="welcome-signin">Sign in</a></header>
+      <a href="#/help" className="welcome-help-link">Help Centre</a><a href="#/login" className="welcome-signin">Sign in</a></header>
     <section className="welcome-hero">
       <div className="welcome-copy">
         <p className="eyebrow">THE SUSU WAY</p>
@@ -1872,7 +2765,12 @@ function WelcomePage() {
       </figure>
     </section>
     <footer className="welcome-footer"><span><ShieldCheck size={17} /> Secure hosted contribution checkout when enabled.</span>
-      <span>Payouts are coordinated manually; SusuCircle does not automatically distribute funds.</span></footer>
+      <span>Payouts are coordinated manually; SusuCircle does not automatically distribute funds.</span>
+      <nav className="welcome-footer-links" aria-label="Footer navigation">
+        <a href="#/help">Help Centre</a><a href="#/help?section=faqs">FAQs</a>
+        <a href="#/privacy-policy">Privacy Policy</a><a href="#/terms-and-conditions">Terms &amp; Conditions</a>
+      </nav>
+    </footer>
   </main>;
 }
 
@@ -1953,8 +2851,8 @@ function ResetPasswordPage({ token }: { token: string }) {
         <a className="button button-primary button-full" href="#/login">Back to sign in <ArrowRight size={16} /></a></>
         : !token ? <p className="form-error" role="alert">This reset link is incomplete. Request a new one to continue.</p>
           : <form className="auth-form" onSubmit={(event) => void submit(event)}>
-            <label className="form-label">New password<input name="password" type="password" minLength={8} required autoComplete="new-password" /></label>
-            <label className="form-label">Confirm new password<input name="confirmPassword" type="password" minLength={8} required autoComplete="new-password" /></label>
+            <PasswordField label="New password" name="password" minLength={8} required autoComplete="new-password" />
+            <PasswordField label="Confirm new password" name="confirmPassword" minLength={8} required autoComplete="new-password" />
             <button className="button button-primary button-full" type="submit" disabled={loading}>
               {loading ? "Updating…" : "Update password"} <ArrowRight size={16} />
             </button>
@@ -1963,6 +2861,23 @@ function ResetPasswordPage({ token }: { token: string }) {
       <a className="forgot-back" href="#/forgot-password"><ArrowLeft size={15} /> Request another link</a>
     </section>
   </main>;
+}
+
+type PasswordFieldProps = Omit<React.InputHTMLAttributes<HTMLInputElement>, "type"> & { label: string };
+
+function PasswordField({ label, ...inputProps }: PasswordFieldProps) {
+  const [visible, setVisible] = useState(false);
+  const inputId = useId();
+  return <div className="form-label">
+    <label htmlFor={inputId}>{label}</label>
+    <span className="password-input-wrap">
+      <input {...inputProps} id={inputId} type={visible ? "text" : "password"} />
+      <button className="password-visibility-toggle" type="button" aria-label={`${visible ? "Hide" : "Show"} ${label.toLowerCase()}`}
+        aria-pressed={visible} onClick={() => setVisible((current) => !current)}>
+        {visible ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+      </button>
+    </span>
+  </div>;
 }
 
 function AuthPage({ initialMode, onSignedIn, notify }: {
@@ -2014,8 +2929,8 @@ function AuthPage({ initialMode, onSignedIn, notify }: {
       <form className="auth-form" onSubmit={(event) => void submit(event)}>
         {mode === "register" && <label className="form-label">Your name<input name="name" type="text" required minLength={2} maxLength={80} autoComplete="name" placeholder="e.g. Ama Mensah" /></label>}
         <label className="form-label">Email address<input name="email" type="email" required autoComplete="email" placeholder="you@example.com" /></label>
-        <label className="form-label">Password<input name="password" type="password" required minLength={8} maxLength={72}
-          autoComplete={mode === "login" ? "current-password" : "new-password"} placeholder={mode === "login" ? "Your password" : "At least 8 characters"} /></label>
+        <PasswordField label="Password" name="password" required minLength={8} maxLength={72}
+          autoComplete={mode === "login" ? "current-password" : "new-password"} placeholder={mode === "login" ? "Your password" : "At least 8 characters"} />
         {mode === "login" && <a className="auth-forgot-link" href="#/forgot-password">Forgot password?</a>}
         {error && <p className="form-error" role="alert">{error}</p>}
         <button className="button button-primary button-full auth-submit" type="submit" disabled={loading}>
@@ -2086,14 +3001,14 @@ function InviteCode({ code }: { code: string }) {
     }
   }
   return <div className="invite-code-wrap"><div className="invite-code">{code || "Invite code unavailable"}</div>
-    <p>Anyone with this code can request to join this circle.</p>
+    <p>Anyone with this code can join this circle. Only share it with people you trust.</p>
     <button className="button button-primary button-full" onClick={() => void copy()} disabled={!code}>
       {copied ? <Check size={17} /> : <Copy size={17} />}{copied ? "Copied" : "Copy invite code"}
     </button></div>;
 }
 
-function CircleDialog({ title, description, children, onClose }: {
-  title: string; description: string; children: React.ReactNode; onClose: () => void;
+function CircleDialog({ title, description, children, onClose, wide = false }: {
+  title: string; description: string; children: React.ReactNode; onClose: () => void; wide?: boolean;
 }) {
   const dialogRef = useRef<HTMLElement>(null);
   const closeRef = useRef(onClose);
@@ -2145,7 +3060,7 @@ function CircleDialog({ title, description, children, onClose }: {
   }, []);
 
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <section ref={dialogRef} className="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title"
+    <section ref={dialogRef} className={`dialog${wide ? " dialog-wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby="dialog-title"
       aria-describedby="dialog-description" tabIndex={-1}>
       <button className="button-icon dialog-close" aria-label="Close dialog" onClick={onClose}><X size={19} /></button>
       <span className="dialog-icon"><Users size={20} /></span><h2 id="dialog-title">{title}</h2>
@@ -2161,4 +3076,7 @@ function ErrorPanel({ message, onRetry }: { message: string; onRetry: () => void
   </div>;
 }
 
-createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
+const hotData = import.meta.hot?.data as { root?: Root } | undefined;
+const root = hotData?.root ?? createRoot(document.getElementById("root")!);
+if (import.meta.hot) import.meta.hot.data.root = root;
+root.render(<StrictMode><App /></StrictMode>);
